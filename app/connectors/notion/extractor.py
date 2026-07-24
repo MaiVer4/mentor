@@ -11,6 +11,11 @@ class RichTextExtractor:
         btype = block.get("type")
         if btype and isinstance(block.get(btype), dict):
             candidate = block[btype]
+            # Si el título o texto es directamente un string (como en child_page de Notion API)
+            for key in ("title", "text"):
+                if key in candidate and isinstance(candidate[key], str):
+                    return candidate[key]
+            # Si es una lista de objetos rich text
             for key in ("rich_text", "title", "caption", "text"):
                 if key in candidate and isinstance(candidate[key], list):
                     return "".join([rt.get("plain_text", "") for rt in candidate[key]])

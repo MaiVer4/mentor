@@ -1,6 +1,6 @@
 """Embeddings providers package."""
 
-from .provider import EmbeddingProvider
+from app.core.interfaces.embedding_provider import EmbeddingProvider
 from .openai import OpenAIEmbeddingProvider
 from .openrouter import OpenRouterEmbeddingProvider
 from .ollama import OllamaEmbeddingProvider

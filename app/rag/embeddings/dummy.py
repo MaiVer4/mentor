@@ -1,7 +1,7 @@
 import hashlib
 from typing import List, Sequence
 from app.core.chunk import Chunk
-from .provider import EmbeddingProvider
+from app.core.interfaces.embedding_provider import EmbeddingProvider
 
 
 class DummyEmbeddingProvider(EmbeddingProvider):

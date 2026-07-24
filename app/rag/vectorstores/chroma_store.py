@@ -1,7 +1,7 @@
 import os
 from typing import Sequence, Dict, Any
 from app.core.chunk import Chunk
-from ..vector_store import VectorStore
+from app.core.interfaces.vector_store import VectorStore
 
 
 class ChromaVectorStore(VectorStore):
@@ -21,7 +21,15 @@ class ChromaVectorStore(VectorStore):
 
         # Use PersistentClient for Chroma 1.5.9 (avoid legacy config)
         self.client = chromadb.PersistentClient(path=persist_directory)
-        self.collection = self.client.get_or_create_collection(name=collection_name)
+        # Force cosine distance so that score = 1 - distance is always in [0,1]
+        # and represents true semantic similarity regardless of embedding normalization.
+        # L2 (the Chroma default) can produce distances > 1 for un-normalized vectors,
+        # causing negative scores after the 1-distance conversion.
+        self.collection = self.client.get_or_create_collection(
+            name=collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+
 
     def add(self, chunk_id: str, vector: Sequence[float], metadata: Dict[str, Any]) -> None:
         self.collection.upsert(
@@ -77,3 +85,18 @@ class ChromaVectorStore(VectorStore):
 
     def count(self) -> int:
         return self.collection.count()
+
+    def get_all_chunks(self) -> list:
+        """Return all stored chunks as list of {id, text, metadata} dicts."""
+        result = self.collection.get(include=["metadatas", "documents"])
+        ids = result.get("ids", [])
+        docs = result.get("documents") or []
+        metas = result.get("metadatas") or []
+        chunks = []
+        for chunk_id, text, meta in zip(ids, docs, metas):
+            chunks.append({
+                "id": chunk_id,
+                "text": text or "",
+                "metadata": meta or {},
+            })
+        return chunks

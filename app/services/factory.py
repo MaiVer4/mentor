@@ -6,35 +6,46 @@ from app.core.errors import ConfigurationError
 from app.knowledge.builders.prompt_builder import PromptBuilder
 from app.knowledge.engine import KnowledgeEngine
 from app.knowledge.index_manager import IndexManager
-from app.knowledge.rankers.context import ContextRanker
+from app.knowledge.rankers.context import ContextRanker, RankerWeights
 from app.knowledge.retrievers.vector import VectorRetriever
+from app.knowledge.retrievers.keyword import KeywordRetriever
+from app.knowledge.retrievers.hybrid import HybridRetriever
+from app.knowledge.rerankers.rerankers import NoOpReranker, LocalCrossEncoderReranker
 from app.parser.semantic_parser import SemanticParser
-from app.rag.chunker import SmartChunker
+from app.rag.chunker import SmartChunker, ChunkingStrategy
 from app.rag.embeddings.openrouter import OpenRouterEmbeddingProvider
 from app.rag.embeddings.sentence_transformers import SentenceTransformersEmbeddingProvider
 from app.rag.embeddings.dummy import DummyEmbeddingProvider
 from app.rag.embeddings.ollama import OllamaEmbeddingProvider
-from app.rag.embeddings.provider import EmbeddingProvider, FallbackEmbeddingProvider
+from app.rag.embeddings.openai import OpenAIEmbeddingProvider
+from app.core.interfaces.vector_store import VectorStore
+from app.core.interfaces.embedding_provider import EmbeddingProvider
+from app.rag.embeddings.provider import FallbackEmbeddingProvider
 from app.rag.ingestion.pipeline import IngestionPipeline
 from app.rag.vectorstores.chroma_store import ChromaVectorStore
 from app.services.indexing_service import IndexingService
 from app.services.manifest_service import ManifestService
+from app.knowledge.query_processor import QueryProcessor
 from app.services.fingerprint_service import FingerprintService
 from app.connectors.notion.loader import NotionLoader
 from app.services.query_service import QueryService
+from app.services.chat_service import ChatService
+from app.knowledge.llm_client import LLMClient
 
 
 @dataclass
 class ServiceContainer:
     settings: Settings
     embedding_provider: EmbeddingProvider
-    vector_store: ChromaVectorStore
+    vector_store: VectorStore
     prompt_builder: PromptBuilder
     query_service: QueryService
+    chat_service: ChatService
     indexing_service: IndexingService
     manifest_service: ManifestService
     fingerprint_service: FingerprintService
     index_manager: IndexManager
+
 
 
 def _provider_order(settings: Settings) -> List[EmbeddingProvider]:
@@ -48,6 +59,20 @@ def _provider_order(settings: Settings) -> List[EmbeddingProvider]:
         order = [DummyEmbeddingProvider()]
     elif provider_type == "sentence_transformers":
         order = [SentenceTransformersEmbeddingProvider(model_name=settings.local_embedding_model)]
+    elif provider_type == "openai":
+        if not settings.openai_api_key:
+            raise ConfigurationError(
+                "OPENAI_API_KEY is required when embedding_provider=openai."
+            )
+        order = [
+            OpenAIEmbeddingProvider(
+                api_key=settings.openai_api_key,
+                endpoint=settings.openai_embeddings_url,
+                model=settings.openai_embedding_model,
+            ),
+            SentenceTransformersEmbeddingProvider(model_name=settings.local_embedding_model),
+            DummyEmbeddingProvider(),
+        ]
     elif provider_type == "openrouter":
         if not settings.openrouter_api_key or not settings.openrouter_embeddings_url:
             raise ConfigurationError(
@@ -63,17 +88,23 @@ def _provider_order(settings: Settings) -> List[EmbeddingProvider]:
             DummyEmbeddingProvider(),
         ]
     elif provider_type == "ollama":
-        if not settings.openrouter_api_key:
-            raise ConfigurationError(
-                "OPENROUTER_API_KEY is required when embedding_provider=ollama."
-            )
         order = [
-            OllamaEmbeddingProvider(api_key=settings.openrouter_api_key),
+            OllamaEmbeddingProvider(
+                endpoint=settings.ollama_endpoint,
+                model=settings.ollama_embedding_model,
+            ),
             SentenceTransformersEmbeddingProvider(model_name=settings.local_embedding_model),
             DummyEmbeddingProvider(),
         ]
     elif provider_type == "auto":
-        order = [SentenceTransformersEmbeddingProvider(model_name=settings.local_embedding_model)]
+        if settings.openai_api_key:
+            order.append(
+                OpenAIEmbeddingProvider(
+                    api_key=settings.openai_api_key,
+                    endpoint=settings.openai_embeddings_url,
+                    model=settings.openai_embedding_model,
+                )
+            )
         if settings.openrouter_api_key and settings.openrouter_embeddings_url:
             order.append(
                 OpenRouterEmbeddingProvider(
@@ -82,6 +113,7 @@ def _provider_order(settings: Settings) -> List[EmbeddingProvider]:
                     model=settings.openrouter_embedding_model,
                 )
             )
+        order.append(SentenceTransformersEmbeddingProvider(model_name=settings.local_embedding_model))
         order.append(DummyEmbeddingProvider())
     else:
         raise ConfigurationError(f"Unsupported embedding provider: {settings.embedding_provider}")
@@ -107,7 +139,21 @@ def build_vector_store(settings: Settings) -> ChromaVectorStore:
 
 
 def build_prompt_builder(settings: Settings) -> PromptBuilder:
-    return PromptBuilder()
+    return PromptBuilder(max_context_chars=settings.prompt_max_context_chars)
+
+
+def build_chunker(settings: Settings) -> SmartChunker:
+    strategy = ChunkingStrategy(
+        max_tokens=settings.chunk_max_tokens,
+        overlap=settings.chunk_overlap,
+        min_tokens=settings.chunk_min_tokens,
+    )
+    return SmartChunker(strategy=strategy)
+
+
+def build_ranker(settings: Settings) -> ContextRanker:
+    weights = RankerWeights.from_settings(settings)
+    return ContextRanker(weights=weights)
 
 
 def build_services(settings: Settings) -> ServiceContainer:
@@ -127,11 +173,14 @@ def build_services(settings: Settings) -> ServiceContainer:
         embedding_model=settings.openrouter_embedding_model,
         vector_store=settings.vector_store,
     )
+    chunker = build_chunker(settings)
     indexing_service = IndexingService(
         loader=NotionLoader(settings.notion_api_key),
         parser=SemanticParser(),
-        pipeline=IngestionPipeline(),
-        chunker=SmartChunker(),
+        pipeline=IngestionPipeline(
+            template_threshold=settings.template_quality_threshold,
+        ),
+        chunker=chunker,
         embedding_provider=embedding_provider,
         vector_store=vector_store,
         fingerprint_service=fingerprint_service,
@@ -139,12 +188,43 @@ def build_services(settings: Settings) -> ServiceContainer:
         index_manager=index_manager,
     )
 
-    query_service = QueryService(
-        engine=KnowledgeEngine([
-            VectorRetriever(vector_store=vector_store, embedding_provider=embedding_provider)
-        ], ContextRanker()),
-        prompt_builder=prompt_builder,
+    ranker = build_ranker(settings)
+    # Hybrid retrieval: vector (dense) + BM25 (sparse) fused with RRF
+    vector_retriever = VectorRetriever(vector_store=vector_store, embedding_provider=embedding_provider)
+    keyword_retriever = KeywordRetriever(vector_store=vector_store, top_k=30)
+    hybrid_retriever = HybridRetriever(
+        retrievers=[vector_retriever, keyword_retriever],
+        top_k=30,
+        weights=[0.65, 0.35],
     )
+
+
+    reranker = (
+        LocalCrossEncoderReranker(model_name=settings.local_reranker_model)
+        if settings.use_local_reranker
+        else NoOpReranker()
+    )
+
+    llm_client = LLMClient(settings)
+    chat_service = ChatService(settings)
+
+    query_service = QueryService(
+        engine=KnowledgeEngine(
+            retrievers=[hybrid_retriever],
+            ranker=ranker,
+            reranker=reranker,
+            rerank_top_n=30,
+            final_top_k=5,
+            use_adaptive_top_k=settings.use_adaptive_top_k,
+        ),
+        prompt_builder=prompt_builder,
+        observability_path=settings.observability_log_path,
+        query_processor=QueryProcessor(settings=settings, llm=llm_client),
+        settings=settings,
+    )
+
+
+
 
     return ServiceContainer(
         settings=settings,
@@ -152,6 +232,7 @@ def build_services(settings: Settings) -> ServiceContainer:
         vector_store=vector_store,
         prompt_builder=prompt_builder,
         query_service=query_service,
+        chat_service=chat_service,
         indexing_service=indexing_service,
         manifest_service=manifest_service,
         fingerprint_service=fingerprint_service,

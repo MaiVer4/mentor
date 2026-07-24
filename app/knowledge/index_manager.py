@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List
 from app.core.document import Document
 from app.core.chunk import Chunk
@@ -43,9 +43,43 @@ class IndexManager:
             return True
         return False
 
-    def record_chunks(self, chunks: List[Chunk]) -> None:
-        documents = self.manifest.setdefault("documents", {})
+    def is_chunk_indexed(self, chunk_id: str, source_hash: str) -> bool:
+        chunks = self.manifest.get("chunks", {})
+        if chunk_id not in chunks:
+            return False
+        entry = chunks[chunk_id]
+        return (
+            entry.get("source_hash") == source_hash
+            and entry.get("embedding_model") == self.embedding_model
+            and entry.get("vector_store") == self.vector_store
+            and entry.get("embedding_dimension") == self.embedding_dimension
+        )
+
+    def is_document_indexed(self, document_id: str, source_hash: str) -> bool:
+        documents = self.manifest.get("documents", {})
+        if document_id not in documents:
+            return False
+        doc = documents[document_id]
+        return (
+            doc.get("fingerprint") == source_hash
+            and doc.get("embedding_model") == self.embedding_model
+            and doc.get("vector_store") == self.vector_store
+        )
+
+    def record_chunks(self, chunks: List[Chunk], documents: List[Document] | None = None) -> None:
+        documents_map = self.manifest.setdefault("documents", {})
         chunks_map = self.manifest.setdefault("chunks", {})
+
+        if documents:
+            for doc in documents:
+                fingerprint = doc.metadata.get("fingerprint")
+                if fingerprint:
+                    documents_map[doc.id] = {
+                        "fingerprint": fingerprint,
+                        "indexed_at": datetime.now(timezone.utc).isoformat() + "Z",
+                        "embedding_model": self.embedding_model,
+                        "vector_store": self.vector_store,
+                    }
 
         for chunk in chunks:
             source_hash = chunk.metadata.get("fingerprint", "")
@@ -54,18 +88,19 @@ class IndexManager:
                 embedding_model=self.embedding_model,
                 embedding_dimension=self.embedding_dimension,
                 source_hash=source_hash,
-                indexed_at=datetime.utcnow(),
+                indexed_at=datetime.now(timezone.utc),
                 vector_store=self.vector_store,
             )
             chunks_map[chunk.id] = entry.to_dict()
-            documents[chunk.document_id] = {
-                "fingerprint": source_hash,
-                "indexed_at": entry.indexed_at.isoformat() + "Z",
-                "embedding_model": self.embedding_model,
-                "vector_store": self.vector_store,
-            }
+            if chunk.document_id not in documents_map:
+                documents_map[chunk.document_id] = {
+                    "fingerprint": source_hash,
+                    "indexed_at": entry.indexed_at.isoformat() + "Z",
+                    "embedding_model": self.embedding_model,
+                    "vector_store": self.vector_store,
+                }
 
-        self.manifest["documents_count"] = len(documents)
+        self.manifest["documents_count"] = len(documents_map)
         self.manifest["chunks_count"] = len(chunks_map)
         self.manifest["embedding_model"] = self.embedding_model
         self.manifest["vector_store"] = self.vector_store

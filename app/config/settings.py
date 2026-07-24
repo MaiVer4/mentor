@@ -1,88 +1,102 @@
-from pathlib import Path
 from typing import Optional
+from pydantic import BaseModel
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from app.config.network import force_ipv4_addresses
 
-# pydantic v2 moved `BaseSettings` to the `pydantic-settings` package.
-# Try to import from there first for compatibility, falling back to pydantic v1 style.
-try:
-    from pydantic_settings import BaseSettings, SettingsConfigDict
-    _USE_PYDANTIC_SETTINGS = True
-except Exception:
-    try:
-        from pydantic import BaseSettings
-        _USE_PYDANTIC_SETTINGS = False
-    except Exception:
-        # Minimal fallback when pydantic is not available (allows running in constrained envs).
-        class BaseSettings:  # type: ignore
-            pass
-
-        _USE_PYDANTIC_SETTINGS = False
+# Execute IPv4 monkey-patch at load time to prefer IPv4.
+force_ipv4_addresses()
 
 
-class Settings(BaseSettings):
-    # make credentials optional so Settings() can be instantiated in CI or
-    # environments that don't have all secrets set; code using them should
-    # handle missing values gracefully.
+class NotionSettings(BaseModel):
     notion_api_key: Optional[str] = None
     notion_page_id: Optional[str] = None
 
-    openrouter_api_key: Optional[str] = None
-    openrouter_embeddings_url: str = "https://openrouter.ai/v1/embeddings"
-    openrouter_chat_url: str = "https://openrouter.ai/v1/chat/completions"
-    openrouter_embedding_model: str = "text-embedding-3-small"
-    openrouter_chat_model: str = "gpt-4o-mini"
 
-    embedding_provider: str = "auto"  # auto, openrouter, sentence_transformers, dummy
+class EmbeddingSettings(BaseModel):
+    embedding_provider: str = "auto"  # auto, openrouter, openai, ollama, sentence_transformers, dummy
     local_embedding_model: str = "all-MiniLM-L6-v2"
-    # Allow forcing the use of the DummyEmbeddingProvider for offline testing
     use_dummy_embeddings: bool = False
+    openrouter_embeddings_url: str = "https://openrouter.ai/api/v1/embeddings"
+    openrouter_embedding_model: str = "openai/text-embedding-3-small"
+    openai_embeddings_url: str = "https://api.openai.com/v1/embeddings"
+    openai_embedding_model: str = "text-embedding-3-small"
+    ollama_endpoint: str = "http://localhost:11434"
+    ollama_embedding_model: str = "nomic-embed-text"
 
+
+class LLMSettings(BaseModel):
+    openrouter_api_key: Optional[str] = None
+    openrouter_chat_url: str = "https://openrouter.ai/api/v1/chat/completions"
+    openrouter_chat_model: str = "openai/gpt-4o-mini"
+    openai_api_key: Optional[str] = None
+
+
+class VectorStoreSettings(BaseModel):
     chroma_directory: str = "storage/chroma"
     chroma_collection_name: str = "mentor_ia"
     chroma_db_impl: str = "duckdb+parquet"
     vector_store: str = "chroma"
 
+
+class StorageSettings(BaseModel):
     storage_manifest_path: str = "storage/manifest.json"
     evaluation_report_path: str = "storage/evaluation_report.json"
-    chunk_max_tokens: int = 600
-    chunk_overlap: int = 80
+    observability_log_path: str = "storage/observability.json"
 
-    if _USE_PYDANTIC_SETTINGS:
-        # allow extra keys in .env (some providers/tools add unexpected vars)
-        model_config = SettingsConfigDict(env_file=".env", case_sensitive=False, extra="ignore")
-    else:
-        class Config:
-            env_file = ".env"
-            case_sensitive = False
-            extra = "ignore"
 
-        # If pydantic isn't installed, provide a simple __init__ that reads from environment
-        # and a .env file via python-dotenv (if available). This keeps the app runnable
-        # in environments where installing packages isn't possible.
-        def __init__(self, **kwargs):
-            import os
-            try:
-                from dotenv import load_dotenv
-                load_dotenv(self.Config.env_file)
-            except Exception:
-                pass
+class ChunkerSettings(BaseModel):
+    chunk_max_tokens: int = 400
+    chunk_overlap: int = 60
+    chunk_min_tokens: int = 40  # minimum tokens per chunk to avoid heading-only fragments
+    template_quality_threshold: float = 0.35  # quality score below which a doc is treated as template
 
-            for name, typ in getattr(self.__class__, '__annotations__', {}).items():
-                # prefer explicit kwargs, then env var (UPPERCASE), then class default
-                if name in kwargs:
-                    value = kwargs[name]
-                else:
-                    env_name = name.upper()
-                    value = os.environ.get(env_name)
-                    if value is None:
-                        value = getattr(self.__class__, name)
 
-                # type conversions for common types
-                if isinstance(value, str) and typ == bool:
-                    value = value.lower() in ("1", "true", "yes", "on")
-                if isinstance(value, str) and typ == int:
-                    try:
-                        value = int(value)
-                    except Exception:
-                        pass
+class PromptSettings(BaseModel):
+    prompt_max_context_chars: int = 4000  # fit prompt tokens limit under low credit accounts
 
-                setattr(self, name, value)
+
+class RerankerSettings(BaseModel):
+    use_local_reranker: bool = False  # Set to True to enable sentence-transformers cross-encoder
+    local_reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+
+class FeatureFlags(BaseModel):
+    use_multi_query: bool = True
+    use_hyde: bool = True
+    use_self_query: bool = True
+    use_adaptive_top_k: bool = True
+    use_semantic_cache: bool = False
+    semantic_cache_path: str = "storage/semantic_cache.json"
+    semantic_cache_threshold: float = 0.85
+
+
+class RankerSettings(BaseModel):
+    # Context ranker weights (used by ContextRanker to score retrieved chunks)
+    ranker_weight_section: float = 25.0
+    ranker_weight_actor: float = 20.0
+    ranker_weight_module: float = 18.0
+    ranker_weight_scrum_phase: float = 16.0
+    ranker_weight_generic: float = 15.0
+    ranker_weight_breadcrumb: float = 8.0
+    ranker_weight_hierarchy: float = 10.0
+    ranker_weight_partial_match: float = 0.5  # multiplier applied to partial-match bonus
+
+
+class Settings(
+    BaseSettings,
+    NotionSettings,
+    EmbeddingSettings,
+    LLMSettings,
+    VectorStoreSettings,
+    StorageSettings,
+    ChunkerSettings,
+    PromptSettings,
+    RerankerSettings,
+    FeatureFlags,
+    RankerSettings,
+):
+    """System-wide configuration settings with nested domain subclass structure.
+    
+    Loads configuration from environment variables (case-insensitive) and fallback .env file.
+    """
+    model_config = SettingsConfigDict(env_file=".env", case_sensitive=False, extra="ignore")

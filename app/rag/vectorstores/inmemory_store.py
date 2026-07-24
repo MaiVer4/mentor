@@ -1,6 +1,6 @@
 from typing import Sequence, Dict, Any
 from app.core.chunk import Chunk
-from app.rag.vector_store import VectorStore
+from app.core.interfaces.vector_store import VectorStore
 
 
 class InMemoryVectorStore(VectorStore):
@@ -62,3 +62,14 @@ class InMemoryVectorStore(VectorStore):
         if magnitude1 == 0 or magnitude2 == 0:
             return 0.0
         return dot_product / (magnitude1 * magnitude2)
+
+    def get_all_chunks(self) -> list:
+        chunks = []
+        for chunk_id, metadata in self.metadata_store.items():
+            chunks.append({
+                "id": chunk_id,
+                "text": metadata.get("text", ""),
+                "metadata": metadata or {},
+            })
+        return chunks
+

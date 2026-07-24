@@ -1,7 +1,7 @@
 import hashlib
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -18,7 +18,7 @@ class ManifestService:
         return manifest
 
     def save_manifest(self, manifest: dict[str, Any]) -> None:
-        manifest["last_sync"] = datetime.utcnow().isoformat() + "Z"
+        manifest["last_sync"] = datetime.now(timezone.utc).isoformat() + "Z"
         manifest["hash"] = self._compute_manifest_hash(manifest)
         os.makedirs(os.path.dirname(self.manifest_path), exist_ok=True)
         with open(self.manifest_path, "w", encoding="utf-8") as handle:

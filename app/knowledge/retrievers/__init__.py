@@ -1,4 +1,4 @@
-from .base import BaseRetriever
+from app.core.interfaces.retriever import BaseRetriever
 from .vector import VectorRetriever
 from .keyword import KeywordRetriever
 from .hybrid import HybridRetriever
