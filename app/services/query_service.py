@@ -170,7 +170,7 @@ class QueryService:
             for c in chunks:
                 print(f"  Chunk ID: {c.id}, text: {c.text[:40]}, dense_score: {c.metadata.get('dense_score')}, score: {c.metadata.get('score')}")
             top_dense = max((float(c.metadata.get("dense_score", 0.0)) for c in chunks), default=0.0)
-            if top_dense >= 0.40:
+            if top_dense >= 0.55:
                 logger.info("Strong direct match found (dense_score: %.3f). Skipping expensive query expansion.", top_dense)
                 return True
         return False
