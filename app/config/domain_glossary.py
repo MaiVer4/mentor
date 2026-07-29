@@ -137,7 +137,12 @@ MODULES_MAP = {
 # 8. Patrones de Intenciones de Consulta (INTENT_PATTERNS)
 INTENT_PATTERNS = {
     "ROLES": r"\b(operario|taquillero|administrador|empleado|responsabilidades|responsabilidad|funciones|funcion|rol|roles|actor|actores|perfil)\b",
-    "ARCHITECTURE": r"\b(arquitectura|tecnología|tecnologia|tecnológico|tecnologico|stack|backend|frontend|base de datos|database|bd|postgresql|postgres|spring|boot|angular|servidor|jwt|webrtc|hikaricp|concurrencia|acid|mvcc|patrón|patron|mvc|spa)\b",
+    "ARCHITECTURE": r"\b(arquitectura|tecnolog[ií]a|tecnol[oó]gico|stack|backend|frontend|servidor|jwt|webrtc|hikaricp|concurrencia|acid|mvcc|patr[oó]n|mvc|spa|spring|boot|angular)\b",
     "CASOS_DE_USO": r"\b(caso de uso|casos de uso|diagrama|diagramas|cu-\d+|cu\d+)\b",
-    "REQUIREMENTS": r"\b(requisito|requisitos|requerimiento|requerimientos|rf\d+|rnf\d+|funcional|no funcional)\b"
+    "REQUIREMENTS": r"\b(requisito|requisitos|requerimiento|requerimientos|rf\d+|rnf\d+|funcional|no funcional)\b",
+    "BASE_DE_DATOS": r"\b(base de datos|database|bd|postgresql|postgres|tabla|tablas|columna|columnas|modelo de datos|entidad|entidades|relacional|esquema|campo|campos|almacena|almacenar)\b",
+    "MODULOS": r"\b(m[oó]dulo|m[oó]dulos|m01|m02|m03|m04|m05|subsistema|subsistemas|componente|componentes)\b",
+    "FLUJO_PROCESO": r"\b(flujo|proceso|paso a paso|pasos|procedimiento|recorrido|ciclo|etapa|etapas|secuencia|desde que|hasta que)\b",
+    "COMPARACION": r"\b(compara|diferencia|versus|vs|similitud|contraste|distinto|igual|ventaja|desventaja)\b",
+    "ANALISIS_META": r"\b(trazabilidad|coherencia|coherente|completa|completo|cobertura|calidad de la documentaci[oó]n|estado de la documentaci[oó]n|est[aá] completa|existe trazabilidad|evalua|evaluar)\b",
 }
