@@ -4,13 +4,14 @@ Design goals:
 - Present each retrieved chunk with its full context (path, actor, module,
   priority, score, breadcrumbs) so the model can cite sources precisely.
 - Include explicit anti-hallucination instructions in the system prompt.
+- Dynamically adapt the prompt based on detected intent and response type.
 - Remain configurable via constructor arguments so it can be adapted to
   different LLM providers without changing call sites.
 """
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import List, Sequence
 
 from app.core.chunk import Chunk
 from app.core.query import Query
@@ -34,6 +35,127 @@ REGLAS DE GENERACIÓN OBLIGATORIAS:
 8. Responde en el mismo idioma que la pregunta del usuario (Español).
 """
 
+# ---------------------------------------------------------------------------
+# Intent-specific instructions appended to the system prompt
+# ---------------------------------------------------------------------------
+_INTENT_INSTRUCTIONS = {
+    "ROLES": """
+
+INSTRUCCIÓN ESPECÍFICA (ROLES/ACTORES):
+El usuario pregunta sobre roles, actores o responsabilidades del sistema. Tu respuesta debe:
+- Identificar al actor o actores relevantes por su nombre oficial (Operario, Taquillero, Administrador).
+- Listar sus responsabilidades y funciones específicas según la documentación.
+- Si aplica, indicar con qué módulos o casos de uso interactúa cada actor.
+- Citar el documento de origen de cada rol (ej: "Según: PT-ECU-01 > 3.2. Específicos").
+""",
+    "ARCHITECTURE": """
+
+INSTRUCCIÓN ESPECÍFICA (ARQUITECTURA):
+El usuario pregunta sobre la arquitectura o tecnologías del sistema. Tu respuesta debe:
+- Describir el patrón arquitectónico utilizado (ej: Cliente-Servidor, MVC, REST).
+- Mencionar las tecnologías del backend, frontend y base de datos.
+- Incluir detalles de frameworks, lenguajes y herramientas mencionados en la documentación.
+- NO describir cómo funciona una tecnología "por defecto"; solo lo que dice la documentación.
+""",
+    "CASOS_DE_USO": """
+
+INSTRUCCIÓN ESPECÍFICA (CASOS DE USO):
+El usuario pregunta sobre casos de uso del sistema. Tu respuesta debe:
+- Enumerar los casos de uso identificados con su código (CU-01, CU-02, etc.).
+- Describir el propósito de cada caso de uso.
+- Indicar los actores involucrados y las relaciones (include, extend) si aplican.
+- Referenciar el subsistema o módulo al que pertenecen.
+""",
+    "REQUIREMENTS": """
+
+INSTRUCCIÓN ESPECÍFICA (REQUISITOS):
+El usuario pregunta sobre requisitos funcionales o no funcionales. Tu respuesta debe:
+- Enumerar los requisitos con su código oficial (RF01, RNF01, etc.).
+- Describir cada requisito de forma clara y concisa.
+- Indicar la prioridad y el módulo asociado si está disponible.
+- Distinguir claramente entre requisitos funcionales y no funcionales.
+""",
+    "BASE_DE_DATOS": """
+
+INSTRUCCIÓN ESPECÍFICA (BASE DE DATOS):
+El usuario pregunta sobre la base de datos del sistema. Tu respuesta debe:
+- Identificar el motor de base de datos utilizado y justificar su selección si la documentación lo explica.
+- Describir las tablas, entidades o modelo de datos mencionados.
+- Incluir detalles de campos, relaciones o restricciones si están disponibles.
+- Mencionar aspectos de integridad transaccional o configuración si aplica.
+""",
+    "MODULOS": """
+
+INSTRUCCIÓN ESPECÍFICA (MÓDULOS):
+El usuario pregunta sobre módulos o subsistemas. Tu respuesta debe:
+- Listar los módulos con su código oficial (M01, M02, M03, M04, M05).
+- Describir el propósito y funcionalidades principales de cada módulo.
+- Indicar qué actores interactúan con cada módulo.
+- Mencionar los requisitos funcionales asociados si están disponibles.
+""",
+    "FLUJO_PROCESO": """
+
+INSTRUCCIÓN ESPECÍFICA (FLUJO/PROCESO):
+El usuario pregunta sobre un flujo, proceso o secuencia de pasos. Tu respuesta debe:
+- Describir el proceso paso a paso en orden cronológico.
+- Identificar los actores que participan en cada etapa.
+- Mencionar los módulos o componentes del sistema involucrados.
+- Usar una lista numerada para mayor claridad.
+- Si el flujo cruza múltiples documentos, integrar la información de todas las fuentes.
+""",
+    "COMPARACION": """
+
+INSTRUCCIÓN ESPECÍFICA (COMPARACIÓN):
+El usuario pide una comparación o diferencia entre conceptos. Tu respuesta debe:
+- Presentar cada elemento a comparar con sus características.
+- Usar una tabla o listas paralelas para facilitar la comparación.
+- Señalar similitudes y diferencias explícitas según la documentación.
+- NO inventar diferencias que no estén documentadas.
+""",
+    "ANALISIS_META": """
+
+INSTRUCCIÓN DE ANÁLISIS PROFUNDO (METADOCUMENTAL Y TRAZABILIDAD):
+El usuario solicita una evaluación analítica profunda sobre la trazabilidad, coherencia o completitud de la documentación del sistema. Tu respuesta DEBE ser exhaustiva, estructurada y rigurosa, siguiendo este esquema:
+
+1. **📊 Dictamen / Diagnóstico de Trazabilidad**:
+   - Entrega un dictamen directo y objetivo sobre el nivel de trazabilidad evidenciado (Completo, Parcial o No Evidenciado).
+
+2. **🔗 Cadenas de Conexión Identificadas (Mapeo entre Documentos)**:
+   - Examina en detalle cómo se interrelacionan los fragmentos de los distintos documentos (ej: Requisitos ERS-02 ↔ Casos de Uso ECU-01 ↔ Módulos M01-M05 ↔ Bitácora de Seguimiento ↔ Historias de Usuario ↔ Manuales BD).
+   - Cita la fuente exacta (`Según: [Documento] > [Sección]`) para cada vínculo identificado.
+
+3. **🔎 Análisis de Brechas y Vacíos Documentales**:
+   - Identifica con precisión qué componentes, requisitos o flujos carecen de referencias cruzadas o trazabilidad explícita en los fragmentos disponibles.
+   - Señala si faltan vínculos entre requisitos funcionales y casos de prueba, o entre historias de usuario y módulos.
+
+4. **📋 Recomendaciones y Conclusión Técnica**:
+   - Ofrece recomendaciones de ingeniería de software para cerrar las brechas identificadas (ej: adopción de una Matriz de Trazabilidad de Requisitos - RTM, estandarización de identificadores cruzados RF-CU-CP).
+""",
+    "GENERAL": "",
+}
+
+# ---------------------------------------------------------------------------
+# Response-type-specific format instructions
+# ---------------------------------------------------------------------------
+_RESPONSE_FORMAT_INSTRUCTIONS = {
+    "LISTA": """
+
+FORMATO DE RESPUESTA: El usuario espera una LISTA. Presenta tu respuesta como una lista numerada o con viñetas. Incluye todos los elementos relevantes sin omitir ninguno.""",
+    "EXPLICACION": """
+
+FORMATO DE RESPUESTA: El usuario espera una EXPLICACIÓN DETALLADA. Desarrolla tu respuesta con párrafos claros, incluyendo el contexto necesario, los detalles técnicos y las relaciones entre componentes.""",
+    "RESUMEN": """
+
+FORMATO DE RESPUESTA: El usuario espera un RESUMEN. Sé conciso y directo. Presenta los puntos clave en formato breve sin perder información esencial.""",
+    "COMPARACION": """
+
+FORMATO DE RESPUESTA: El usuario espera una COMPARACIÓN. Usa una estructura que facilite comparar lado a lado (tabla, listas paralelas o secciones claramente diferenciadas).""",
+    "DEFINICION": """
+
+FORMATO DE RESPUESTA: El usuario espera una DEFINICIÓN. Comienza con una definición clara y concisa del concepto, seguida de detalles adicionales del contexto.""",
+    "GENERAL": "",
+}
+
 
 class PromptBuilder:
     """Builds structured prompts from retrieved chunks.
@@ -52,12 +174,27 @@ class PromptBuilder:
         self.system_prompt = system_prompt or _DEFAULT_SYSTEM_PROMPT
         self.max_context_chars = max_context_chars
 
-    def build(self, query: Query, chunks: Sequence[Chunk]) -> str:
+    def build(
+        self,
+        query: Query,
+        chunks: Sequence[Chunk],
+        intent: str = "GENERAL",
+        response_type: str = "GENERAL",
+    ) -> str:
+        """Build a dynamic prompt adapted to the query's intent and expected response format."""
+        # Compose the system prompt dynamically
+        dynamic_system = self.system_prompt
+        dynamic_system += _INTENT_INSTRUCTIONS.get(intent, "")
+        dynamic_system += _RESPONSE_FORMAT_INSTRUCTIONS.get(response_type, "")
+
+        # Deep analysis queries get larger context window (8000 chars)
+        context_limit = 8000 if intent == "ANALISIS_META" else self.max_context_chars
+
         # Mitigate "Lost in the Middle" by placing the most relevant chunks at the beginning and end
         reordered_chunks = self._reorder_lost_in_the_middle(chunks)
-        context = self._build_context(reordered_chunks)
+        context = self._build_context(reordered_chunks, max_context_chars=context_limit)
         return (
-            f"SYSTEM\n{self.system_prompt}\n\n"
+            f"SYSTEM\n{dynamic_system}\n\n"
             "====================\n\n"
             f"CONTEXTO RECUPERADO\n{context}\n\n"
             "====================\n\n"
@@ -92,14 +229,15 @@ class PromptBuilder:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _build_context(self, chunks: Sequence[Chunk]) -> str:
+    def _build_context(self, chunks: Sequence[Chunk], max_context_chars: int | None = None) -> str:
+        limit = max_context_chars or self.max_context_chars
         parts = []
         total_chars = 0
         for index, chunk in enumerate(chunks, start=1):
             block = self._chunk_block(chunk, index)
-            if total_chars + len(block) > self.max_context_chars:
+            if total_chars + len(block) > limit:
                 # Try to include a truncated version of this chunk
-                remaining = self.max_context_chars - total_chars
+                remaining = limit - total_chars
                 if remaining > 200:
                     parts.append(block[:remaining] + "\n[... fragmento truncado ...]")
                 break

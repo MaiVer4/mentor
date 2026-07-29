@@ -30,7 +30,7 @@ class ChatService:
                 {"role": "user", "content": prompt},
             ],
             "temperature": 0.2,
-            "max_tokens": 1000,
+            "max_tokens": 3000,
         }
 
         # Safe headers helper for logging

@@ -37,7 +37,7 @@ class LLMClient(BaseLLMClient):
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": 0.1,
-            "max_tokens": 1000,
+            "max_tokens": 3000,
         }
 
         try:
