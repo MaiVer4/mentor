@@ -52,50 +52,123 @@ def ask(
         typer.secho(f"✘ Error de configuración: {exc}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
-    query = Query(text=question, filters={}, max_results=top_k)
-    result = services.query_service.retrieve(query)
+    _process_question(services, question, top_k, debug)
 
-    typer.secho("\nConsulta:", fg=typer.colors.GREEN)
-    typer.echo(question)
-    typer.echo(f"\nChunks recuperados: {len(result.chunks)}")
-    typer.echo(f"Tiempo búsqueda (ms): {result.elapsed_ms:.2f}")
+
+def _process_question(services, question: str, top_k: int = 5, debug: bool = False, show_sources: bool = True) -> None:
+    """Shared logic for processing a single question through the RAG pipeline."""
+    import time
+    from app.knowledge.intent import QueryIntentClassifier
+
+    classifier = QueryIntentClassifier()
+    intent = classifier.classify(question)
+    response_type = classifier.classify_response_type(question)
+
+    effective_top_k = max(top_k, 12) if intent == "ANALISIS_META" else top_k
+    query = Query(text=question, filters={}, max_results=effective_top_k)
+
+    t0 = time.perf_counter()
+    result = services.query_service.retrieve(query)
+    search_ms = (time.perf_counter() - t0) * 1000
 
     if debug:
-        typer.secho("\nDetalle de recuperación (debug):", fg=typer.colors.BLUE)
-        typer.echo(f"Total candidatos antes de filtrar: {result.metadata.get('total_candidates', 0)}")
-        typer.echo(f"Chunks tras filtros: {result.metadata.get('after_filter', len(result.chunks))}")
-        typer.echo(f"Número de retrievers: {result.metadata.get('retriever_count', 0)}")
+        typer.secho(f"\n🎯 Intención: {intent} | Formato: {response_type}", fg=typer.colors.MAGENTA)
+        typer.secho(f"📊 Chunks recuperados: {len(result.chunks)} | Búsqueda: {search_ms:.0f} ms", fg=typer.colors.BLUE)
+        for idx, chunk in enumerate(result.chunks, start=1):
+            score = chunk.metadata.get("score", "?")
+            typer.echo(f"  [{idx}] Score: {score:.1f} | {chunk.path or 'ROOT'}")
+            typer.echo(f"      {chunk.text.strip()[:200]}")
 
-    sources = []
-    for idx, chunk in enumerate(result.chunks, start=1):
-        typer.echo("\n" + "-" * 40)
-        typer.echo(f"[{idx}]")
-        typer.echo(f"Path: {chunk.path or 'ROOT'}")
-        typer.echo(f"Texto: {chunk.text.strip()[:600]}")
-        score = chunk.metadata.get("score")
-        if score is not None:
-            typer.echo(f"Score: {score}")
-        source = chunk.metadata.get("source") or chunk.path or f"chunk:{chunk.id}"
-        sources.append(source)
-
-    prompt = services.prompt_builder.build(query, result.chunks)
+    prompt = services.prompt_builder.build(query, result.chunks, intent=intent, response_type=response_type)
     if debug:
         typer.secho("\nPrompt generado:", fg=typer.colors.BLUE)
-        typer.echo(prompt)
-    else:
-        typer.echo("\nPrompt generado:")
-        typer.echo(prompt[:1500] + ("..." if len(prompt) > 1500 else ""))
+        typer.echo(prompt[:2000] + ("..." if len(prompt) > 2000 else ""))
+
 
     answer = services.chat_service.ask(prompt)
     if answer:
-        typer.echo("\nRespuesta IA:")
-        typer.echo(answer.strip())
-        if sources:
-            typer.secho("\nFuentes utilizadas:", fg=typer.colors.CYAN)
-            for source in dict.fromkeys(sources):
-                typer.echo(f"- {source}")
+        typer.echo("")
+        typer.secho(answer.strip(), fg=typer.colors.WHITE)
+        if show_sources and result.chunks:
+            sources = []
+            for chunk in result.chunks:
+                source = chunk.metadata.get("source") or chunk.path or f"chunk:{chunk.id}"
+                if source not in sources:
+                    sources.append(source)
+            typer.secho("\n📚 Fuentes:", fg=typer.colors.CYAN)
+            for source in sources[:5]:
+                typer.echo(f"  • {source}")
     else:
-        typer.secho("\nNo se pudo generar respuesta IA. Comprueba OPENROUTER_API_KEY o el servicio.", fg=typer.colors.YELLOW)
+        typer.secho("\n⚠ No se pudo generar respuesta. Comprueba OPENROUTER_API_KEY o el servicio.", fg=typer.colors.YELLOW)
+
+
+@app.command()
+def chat(
+    top_k: int = typer.Option(5, help="Número máximo de chunks a recuperar."),
+    debug: bool = typer.Option(False, "--debug", help="Mostrar detalles internos de recuperación."),
+) -> None:
+    """Modo interactivo: haz preguntas sobre tu documentación en un chat continuo."""
+    settings = Settings()
+    try:
+        services = build_services(settings)
+    except MentorIAError as exc:
+        typer.secho(f"✘ Error de configuración: {exc}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    typer.echo("")
+    typer.secho("╔══════════════════════════════════════════════════╗", fg=typer.colors.GREEN)
+    typer.secho("║          🤖 Mentor IA — Modo Interactivo         ║", fg=typer.colors.GREEN)
+    typer.secho("╚══════════════════════════════════════════════════╝", fg=typer.colors.GREEN)
+    typer.echo("")
+    typer.secho("  Escribe tu pregunta y presiona Enter.", fg=typer.colors.WHITE)
+    typer.secho("  Comandos especiales:", fg=typer.colors.WHITE)
+    typer.secho("    /salir    — Terminar la sesión", fg=typer.colors.WHITE)
+    typer.secho("    /debug    — Alternar modo debug", fg=typer.colors.WHITE)
+    typer.secho("    /limpiar  — Limpiar pantalla", fg=typer.colors.WHITE)
+    typer.echo("")
+
+    debug_mode = debug
+    question_count = 0
+
+    while True:
+        try:
+            typer.secho("┌─ Pregunta:", fg=typer.colors.GREEN)
+            question = input("└➤ ").strip()
+        except (KeyboardInterrupt, EOFError):
+            typer.echo("")
+            typer.secho("\n👋 ¡Hasta luego!", fg=typer.colors.GREEN)
+            break
+
+        if not question:
+            continue
+
+        # Handle special commands
+        cmd = question.lower()
+        if cmd in ("/salir", "/exit", "/quit", "/q"):
+            typer.secho("\n👋 ¡Hasta luego!", fg=typer.colors.GREEN)
+            break
+        elif cmd in ("/debug",):
+            debug_mode = not debug_mode
+            state = "activado ✔" if debug_mode else "desactivado ✘"
+            typer.secho(f"\n🔧 Modo debug {state}", fg=typer.colors.BLUE)
+            continue
+        elif cmd in ("/limpiar", "/clear", "/cls"):
+            os.system("cls" if os.name == "nt" else "clear")
+            continue
+        elif cmd.startswith("/"):
+            typer.secho(f"\n⚠ Comando desconocido: {cmd}", fg=typer.colors.YELLOW)
+            continue
+
+        question_count += 1
+        typer.secho(f"\n🔍 Buscando respuesta...", fg=typer.colors.BLUE)
+
+        try:
+            _process_question(services, question, top_k, debug_mode)
+        except Exception as exc:
+            typer.secho(f"\n✘ Error procesando la consulta: {exc}", fg=typer.colors.RED)
+
+        typer.echo("\n" + "─" * 50)
+
 
 
 @app.command()
